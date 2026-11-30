@@ -44,6 +44,7 @@ import { useOnlineStatus } from '@/lib/offline/use-online-status';
 import { Button } from '@/components/ui/button';
 import { MasteryThread } from '@/components/primitives/mastery-thread';
 import { buildReaderCss, readReaderTokens, type HighlightColor, type ReaderTokens } from '@/components/reader/reader-theme';
+import { isTexturedReaderTheme } from '@/lib/reader-options';
 import {
   fetchBookFile,
   useEpubReader,
@@ -160,6 +161,7 @@ export function Reader({
   const { resolvedTheme } = useTheme();
   const online = useOnlineStatus();
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const [turnOverlay, setTurnOverlay] = useState<HTMLDivElement | null>(null);
   const [preferences, setPreferences] = useState(initialPreferences);
   const [preferenceSaveStatus, setPreferenceSaveStatus] = useState<PreferenceSaveStatus>('saved');
   const [preferenceSaver] = useState(() => createPreferenceSaver(
@@ -337,6 +339,7 @@ export function Reader({
     css,
     twoPages: preferences.two_pages,
     container: css ? container : null, // wait for tokens so the first page is styled
+    turnOverlay,
     onRelocated: handleRelocated,
     onSelect: handleSelect,
     onHighlightClick: handleHighlightClick,
@@ -558,7 +561,15 @@ export function Reader({
   const pillButton = 'size-11 rounded-full sm:size-9';
 
   return (
-    <div className="fixed inset-0 flex flex-col bg-background text-on-surface">
+    <div className="fixed inset-0 flex flex-col bg-background text-on-surface reader-paper-surface">
+      {isTexturedReaderTheme(preferences.theme) && (
+        <div
+          aria-hidden="true"
+          data-testid="paper-vignette"
+          data-spread={preferences.two_pages ? 'true' : undefined}
+          className="reader-paper-vignette pointer-events-none absolute inset-0 z-[5]"
+        />
+      )}
       {/* Top bar — its own row above the page, so it never covers the text. Hiding the chrome only fades
           it: the row keeps its height, so toggling never re-paginates. */}
       <header
@@ -673,8 +684,23 @@ export function Reader({
             >
               <ChevronLeft className="size-6 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
             </button>
-            <div className="relative min-w-0 flex-1 py-2">
+            <div className="relative min-w-0 flex-1 overflow-hidden py-2">
               <div ref={setContainer} className={cn('h-full w-full', status !== 'ready' && 'invisible')} />
+              <div
+                ref={setTurnOverlay}
+                aria-hidden="true"
+                data-testid="page-turn-overlay"
+                className="pointer-events-none absolute inset-0 z-[2] overflow-hidden opacity-0"
+              >
+                <div
+                  data-slot="page-turn-shade"
+                  className="reader-turn-shade absolute inset-y-0 left-0 w-full opacity-0"
+                />
+                <div
+                  data-slot="page-turn-shadow"
+                  className="reader-turn-shadow absolute inset-y-0 left-0 w-12 opacity-0"
+                />
+              </div>
               {status !== 'ready' && (
                 <div className="absolute inset-0 flex items-center justify-center">
                   <p className="text-body-md text-on-surface-variant">

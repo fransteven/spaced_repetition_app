@@ -11,7 +11,7 @@ test('themes remain legible at every supported width and with reduced motion', a
 
   for (const width of [360, 414, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const theme of ['Sepia', 'Paper', 'Sage', 'Light', 'Slate', 'Dark', 'Auto']) {
+    for (const theme of ['Sepia', 'Vintage', 'Paper', 'Print', 'Sage', 'Light', 'Slate', 'Dark', 'Auto']) {
       await page.getByRole('button', { name: `${theme} theme`, exact: true }).click();
       await expect(page.getByRole('status')).toHaveText('Preferences synced across devices');
       const metrics = await page.evaluate(() => {

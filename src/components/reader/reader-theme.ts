@@ -1,5 +1,5 @@
 import { READER_FONT_STACKS, readerFontFaces } from '@/lib/reader-fonts';
-import { isDarkReaderTheme } from '@/lib/reader-options';
+import { isDarkReaderTheme, isTexturedReaderTheme } from '@/lib/reader-options';
 import type { ReaderPreferences } from '@/lib/services/reader-preferences-service';
 
 /**
@@ -26,12 +26,17 @@ export interface ReaderTokens {
   highlightOpacity: string;
   /** Resolved theme is dark (explicit Dark, or Auto while the app is dark). */
   dark: boolean;
+  /** Tactile book-paper grain theme (Print): applies seamless texture over the base surface. */
+  textured?: boolean;
 }
+
+export const PRINT_PAPER_TEXTURE_PATH = '/textures/print-paper-grain.png';
 
 export function readReaderTokens(): ReaderTokens {
   const root = document.documentElement;
   const style = getComputedStyle(root);
   const token = (name: string): string => style.getPropertyValue(name).trim();
+  const theme = root.dataset.readerTheme;
   return {
     background: token('--background'),
     foreground: token('--on-surface'),
@@ -44,7 +49,8 @@ export function readReaderTokens(): ReaderTokens {
       pink: token('--highlight-pink'),
     },
     highlightOpacity: token('--highlight-opacity') || '0.5',
-    dark: isDarkReaderTheme(root.dataset.readerTheme, root.classList.contains('dark')),
+    dark: isDarkReaderTheme(theme, root.classList.contains('dark')),
+    textured: isTexturedReaderTheme(theme),
   };
 }
 
@@ -59,6 +65,14 @@ export function buildReaderCss(tokens: ReaderTokens, prefs: ReaderPreferences, o
            font-family: ${MONO_STACK} !important;
          }`;
 
+  const textureRule =
+    tokens.textured && origin
+      ? `
+  background-image: url("${origin}${PRINT_PAPER_TEXTURE_PATH}") !important;
+  background-repeat: repeat !important;
+  background-size: 180px 180px !important;`
+      : '';
+
   return `
 ${readerFontFaces(prefs.font_family, origin)}
 html {
@@ -66,7 +80,7 @@ html {
   /* epub.js pads the page 20 px top and bottom (inline, not !important): give that room to the text. */
   padding-top: 8px !important;
   padding-bottom: 8px !important;
-  background: ${tokens.background} !important;
+  background-color: ${tokens.background} !important;${textureRule}
   -webkit-text-size-adjust: 100%;
 }
 body {

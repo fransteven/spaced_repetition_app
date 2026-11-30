@@ -1,8 +1,8 @@
 import type { ReaderPreferences } from '@/lib/services/reader-preferences-service';
 
 // Ordered tuples are shared by PostgreSQL enums and Zod; old values stay in place.
-export const READER_THEME_VALUES: ['auto', 'light', 'dark', 'sepia', 'paper', 'sage', 'slate'] =
-  ['auto', 'light', 'dark', 'sepia', 'paper', 'sage', 'slate'];
+export const READER_THEME_VALUES: ['auto', 'light', 'dark', 'sepia', 'paper', 'sage', 'slate', 'print', 'vintage'] =
+  ['auto', 'light', 'dark', 'sepia', 'paper', 'sage', 'slate', 'print', 'vintage'];
 export const READER_FONT_VALUES: ['book', 'sans', 'original', 'literata', 'source', 'atkinson'] =
   ['book', 'sans', 'original', 'literata', 'source', 'atkinson'];
 
@@ -15,7 +15,9 @@ export const READER_THEMES: ReadonlyArray<{
   value: ReaderPreferences['theme']; label: string; description: string; swatch: string;
 }> = [
   { value: 'sepia', label: 'Sepia', description: 'Warm parchment', swatch: 'bg-reader-sepia-surface text-reader-sepia-on-surface' },
+  { value: 'vintage', label: 'Vintage', description: 'Textured sepia paper', swatch: 'bg-reader-sepia-surface text-reader-sepia-on-surface reader-print-swatch' },
   { value: 'paper', label: 'Paper', description: 'Soft ivory', swatch: 'bg-reader-paper-surface text-reader-paper-on-surface' },
+  { value: 'print', label: 'Print', description: 'Textured book paper', swatch: 'bg-reader-print-surface text-reader-print-on-surface reader-print-swatch' },
   { value: 'sage', label: 'Sage', description: 'Quiet green', swatch: 'bg-reader-sage-surface text-reader-sage-on-surface' },
   { value: 'light', label: 'Light', description: 'Pure white', swatch: 'bg-reader-swatch-light text-reader-swatch-on-light' },
   { value: 'slate', label: 'Slate', description: 'Gentle evening', swatch: 'bg-reader-slate-surface text-reader-slate-on-surface' },
@@ -65,4 +67,8 @@ export function matchesReaderPreset(current: ReaderPreferences, preset: ReaderPr
 
 export function isDarkReaderTheme(theme: string | undefined, appDark: boolean): boolean {
   return !theme || theme === 'auto' ? appDark : theme === 'dark' || theme === 'slate';
+}
+
+export function isTexturedReaderTheme(theme: string | undefined): boolean {
+  return theme === 'print' || theme === 'vintage';
 }

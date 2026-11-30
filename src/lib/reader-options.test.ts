@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ReaderPreferencesSchema } from '@/lib/validations';
-import { DEFAULT_READER_PREFERENCES, READER_PRESETS, READER_THEMES, READER_FONTS, isDarkReaderTheme, matchesReaderPreset } from '@/lib/reader-options';
+import { DEFAULT_READER_PREFERENCES, READER_PRESETS, READER_THEMES, READER_FONTS, isDarkReaderTheme, isTexturedReaderTheme, matchesReaderPreset } from '@/lib/reader-options';
 import { readerFontFaces } from '@/lib/reader-fonts';
-import { buildReaderCss, type ReaderTokens } from '@/components/reader/reader-theme';
+import { buildReaderCss, PRINT_PAPER_TEXTURE_PATH, type ReaderTokens } from '@/components/reader/reader-theme';
 
 const tokens: ReaderTokens = {
   background: 'rgb(250, 246, 237)', foreground: 'rgb(50, 45, 37)',
@@ -36,7 +36,7 @@ describe('reader preferences and iframe styling', () => {
   it('resolves explicit themes independently of the app', () => {
     for (const appDark of [true, false]) {
       for (const theme of ['dark', 'slate']) expect(isDarkReaderTheme(theme, appDark)).toBe(true);
-      for (const theme of ['light', 'sepia', 'paper', 'sage']) expect(isDarkReaderTheme(theme, appDark)).toBe(false);
+      for (const theme of ['light', 'sepia', 'vintage', 'paper', 'print', 'sage']) expect(isDarkReaderTheme(theme, appDark)).toBe(false);
       expect(isDarkReaderTheme(undefined, appDark)).toBe(appDark);
       expect(isDarkReaderTheme('auto', appDark)).toBe(appDark);
     }
@@ -67,5 +67,35 @@ describe('reader preferences and iframe styling', () => {
     expect(buildReaderCss({ ...tokens, dark: true }, DEFAULT_READER_PREFERENCES, 'https://example.test')).toContain('filter: invert');
     const original = buildReaderCss(tokens, { ...DEFAULT_READER_PREFERENCES, font_family: 'original' }, 'https://example.test');
     expect(original).not.toContain('font-family:');
+  });
+
+  it('ships a valid PNG paper texture and injects it only for textured themes (Print and Vintage)', () => {
+    const asset = path.join(process.cwd(), 'public', PRINT_PAPER_TEXTURE_PATH);
+    expect(fs.existsSync(asset), asset).toBe(true);
+    expect(fs.readFileSync(asset).subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    expect(isTexturedReaderTheme('print')).toBe(true);
+    expect(isTexturedReaderTheme('vintage')).toBe(true);
+    for (const flat of ['sepia', 'paper', 'sage', 'light', 'slate', 'dark', 'auto', undefined]) {
+      expect(isTexturedReaderTheme(flat)).toBe(false);
+    }
+
+    const flatCss = buildReaderCss(tokens, { ...DEFAULT_READER_PREFERENCES, theme: 'paper' }, 'https://example.test');
+    expect(flatCss).toContain('background-color: rgb(250, 246, 237) !important;');
+    expect(flatCss).not.toContain(PRINT_PAPER_TEXTURE_PATH);
+
+    for (const { theme, rgb } of [
+      { theme: 'print' as const, rgb: 'rgb(235, 228, 214)' },
+      { theme: 'vintage' as const, rgb: 'rgb(241, 227, 202)' },
+    ]) {
+      const texturedCss = buildReaderCss(
+        { ...tokens, background: rgb, textured: true },
+        { ...DEFAULT_READER_PREFERENCES, theme },
+        'https://example.test'
+      );
+      expect(texturedCss).toContain(`background-color: ${rgb} !important;`);
+      expect(texturedCss).toContain(`url("https://example.test${PRINT_PAPER_TEXTURE_PATH}")`);
+      expect(texturedCss).toContain('background-repeat: repeat !important;');
+    }
   });
 });

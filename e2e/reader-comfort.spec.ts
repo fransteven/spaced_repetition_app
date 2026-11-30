@@ -43,7 +43,9 @@ test('every theme reaches the book, browser tint and settings, independently of 
   await page.evaluate(() => document.documentElement.classList.add('dark'));
   const themes = [
     { label: 'Sepia', value: 'sepia', rgb: 'rgb(241, 227, 202)' },
+    { label: 'Vintage', value: 'vintage', rgb: 'rgb(241, 227, 202)' },
     { label: 'Paper', value: 'paper', rgb: 'rgb(250, 246, 237)' },
+    { label: 'Print', value: 'print', rgb: 'rgb(235, 228, 214)' },
     { label: 'Sage', value: 'sage', rgb: 'rgb(232, 238, 229)' },
     { label: 'Light', value: 'light', rgb: 'rgb(255, 255, 255)' },
     { label: 'Slate', value: 'slate', rgb: 'rgb(24, 35, 45)' },
@@ -53,6 +55,18 @@ test('every theme reaches the book, browser tint and settings, independently of 
     await page.getByRole('button', { name: `${theme.label} theme`, exact: true }).click();
     await expect.poll(async () => (await iframeStyles(page)).background).toBe(theme.rgb);
     await expect(page.locator('html')).toHaveAttribute('data-reader-theme', theme.value);
+    if (theme.value === 'print' || theme.value === 'vintage') {
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const doc = document.querySelector<HTMLIFrameElement>('.epub-container iframe')?.contentDocument;
+            const iframeBg = doc ? getComputedStyle(doc.documentElement).backgroundImage : '';
+            const shellBg = getComputedStyle(document.querySelector('.reader-paper-surface')!).backgroundImage;
+            return iframeBg.includes('print-paper-grain.png') && shellBg.includes('print-paper-grain.png');
+          })
+        )
+        .toBe(true);
+    }
     const matchingTint = await page.evaluate(() => {
       const root = document.documentElement;
       return document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content === getComputedStyle(root).getPropertyValue('--background').trim();

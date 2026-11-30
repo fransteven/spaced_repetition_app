@@ -473,6 +473,8 @@
   --font-reader-sans: "Reader Sans", system-ui, sans-serif;
   --color-reader-paper-surface: var(--reader-paper-surface);
   --color-reader-paper-on-surface: var(--reader-paper-on-surface);
+  --color-reader-print-surface: var(--reader-print-surface);
+  --color-reader-print-on-surface: var(--reader-print-on-surface);
   --color-reader-sage-surface: var(--reader-sage-surface);
   --color-reader-sage-on-surface: var(--reader-sage-on-surface);
   --color-reader-slate-surface: var(--reader-slate-surface);
@@ -630,6 +632,10 @@
 
   --reader-paper-surface: #faf6ed;
   --reader-paper-on-surface: #322d25;
+  --reader-print-surface: #ebe4d6;
+  --reader-print-on-surface: #26231e;
+  --reader-print-surface-container: #f4efe4;
+  --reader-print-on-surface-variant: #5e564a;
   --reader-sage-surface: #e8eee5;
   --reader-sage-on-surface: #25312a;
   --reader-slate-surface: #18232d;
@@ -772,7 +778,8 @@
    While /read is mounted, <html> carries data-reader-theme (removed on
    unmount). These blocks re-point the base tokens so primitives and portalled
    sheets/menus follow the reader theme without any dark: classes. */
-[data-reader-theme="sepia"] {
+[data-reader-theme="sepia"],
+[data-reader-theme="vintage"] {
   --primary: #3525cd;
   --primary-foreground: #ffffff;
   --background: var(--reader-sepia-surface);
@@ -807,6 +814,11 @@
   --highlight-pink:   #ff9ec4;
   --highlight-blend:  multiply;
   --highlight-opacity: 0.5;
+}
+
+/* Reader vintage: warm sepia palette with tactile book-paper grain. */
+[data-reader-theme="vintage"] {
+  --reader-paper-texture: url("/textures/print-paper-grain.png");
 }
 
 /* Reader light theme: pure white page, like Kindle (the app canvas is #f8f9fa). */
@@ -1015,6 +1027,131 @@
   --highlight-pink:   #d9709c;
   --highlight-blend:  normal;
   --highlight-opacity: 0.38;
+}
+
+/* Reader print: tactile matte book paper with seamless grain and soft ambient edge shading. */
+[data-reader-theme="print"] {
+  --primary: #3525cd;
+  --primary-foreground: #ffffff;
+  --background: var(--reader-print-surface);
+  --foreground: var(--reader-print-on-surface);
+  --surface: var(--reader-print-surface);
+  --card: var(--reader-print-surface-container);
+  --card-foreground: var(--reader-print-on-surface);
+  --popover: var(--reader-print-surface-container);
+  --popover-foreground: var(--reader-print-on-surface);
+  --muted: #dfd7c7;
+  --muted-foreground: var(--reader-print-on-surface-variant);
+  --accent: #dfd7c7;
+  --accent-foreground: var(--reader-print-on-surface);
+  --surface-bright: var(--reader-print-surface-container);
+  --surface-container-lowest: var(--reader-print-surface-container);
+  --surface-container-low: var(--reader-print-surface-container);
+  --surface-container: #e4dccb;
+  --surface-container-high: #dbd2bf;
+  --surface-container-highest: #d1c7b2;
+  --on-surface: var(--reader-print-on-surface);
+  --on-surface-variant: var(--reader-print-on-surface-variant);
+  --border: #c5baa4;
+  --input: #c5baa4;
+  --outline-variant: #c5baa4;
+  --shadow-tint: rgba(46, 37, 25, 0.08);
+  --shadow-tint-lg: rgba(46, 37, 25, 0.18);
+  --reader-translation:    #e2dfff;
+  --on-reader-translation: #0f0069;
+  --highlight-yellow: #ffd84d;
+  --highlight-green:  #8fd694;
+  --highlight-blue:   #8cc3ff;
+  --highlight-pink:   #ff9ec4;
+  --highlight-blend:  multiply;
+  --highlight-opacity: 0.5;
+  --reader-paper-texture: url("/textures/print-paper-grain.png");
+}
+
+.reader-paper-surface {
+  background-image: var(--reader-paper-texture, none);
+  background-repeat: repeat;
+  background-size: 180px 180px;
+}
+
+.reader-print-swatch {
+  background-image:
+    radial-gradient(circle at 32% 30%, rgba(255, 252, 245, 0.35), transparent 60%, rgba(46, 37, 25, 0.14) 100%),
+    url("/textures/print-paper-grain.png");
+  background-repeat: no-repeat, repeat;
+  background-size: cover, 96px 96px;
+}
+
+/* Subtle ambient light and spine shading for Print mode (never uses CSS filter/blur). */
+.reader-paper-vignette {
+  background-image:
+    linear-gradient(
+      90deg,
+      rgba(46, 37, 25, 0.095) 0%,
+      rgba(46, 37, 25, 0.032) 3.5%,
+      transparent 9%,
+      transparent 93%,
+      rgba(46, 37, 25, 0.045) 100%
+    ),
+    radial-gradient(ellipse at 50% 48%, transparent 60%, rgba(46, 37, 25, 0.065) 100%);
+}
+
+@media (min-width: 1000px) {
+  .reader-paper-vignette[data-spread="true"] {
+    background-image:
+      linear-gradient(
+        90deg,
+        rgba(46, 37, 25, 0.07) 0%,
+        transparent 5%,
+        transparent 46.5%,
+        rgba(46, 37, 25, 0.055) 49.4%,
+        rgba(46, 37, 25, 0.085) 50%,
+        rgba(46, 37, 25, 0.04) 50.8%,
+        transparent 53.5%,
+        transparent 95%,
+        rgba(46, 37, 25, 0.07) 100%
+      ),
+      radial-gradient(ellipse at 50% 48%, transparent 64%, rgba(46, 37, 25, 0.055) 100%);
+  }
+}
+
+/* Kindle-style mobile page-turn edge shadow & depth shade (imperatively positioned via CSS vars/transform). */
+.reader-turn-shadow {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.22) 0px,
+    rgba(255, 255, 255, 0.05) 1px,
+    rgba(32, 26, 18, 0.24) 2px,
+    rgba(32, 26, 18, 0.11) 12px,
+    rgba(32, 26, 18, 0.035) 28px,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+}
+
+.dark .reader-turn-shadow,
+[data-reader-theme="dark"] .reader-turn-shadow,
+[data-reader-theme="slate"] .reader-turn-shadow {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.11) 0px,
+    rgba(255, 255, 255, 0.03) 1px,
+    rgba(0, 0, 0, 0.56) 2px,
+    rgba(0, 0, 0, 0.28) 14px,
+    rgba(0, 0, 0, 0.08) 30px,
+    transparent 100%
+  );
+}
+
+.reader-turn-shade {
+  background: rgba(32, 26, 18, 0.075);
+  will-change: transform, opacity;
+}
+
+.dark .reader-turn-shade,
+[data-reader-theme="dark"] .reader-turn-shade,
+[data-reader-theme="slate"] .reader-turn-shade {
+  background: rgba(0, 0, 0, 0.22);
 }
 
 

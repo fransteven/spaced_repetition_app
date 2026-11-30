@@ -162,6 +162,20 @@
       "when": 1795469928353,
       "tag": "0022_offline_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795976007231,
+      "tag": "0023_reader_print_theme",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795991872038,
+      "tag": "0024_reader_vintage_theme",
+      "breakpoints": true
     }
   ]
 }

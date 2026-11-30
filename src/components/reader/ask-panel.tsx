@@ -237,7 +237,7 @@ export function AskPanel({
         'flex min-h-0 flex-col gap-4 bg-surface-container-low text-on-surface',
         // Below md: full screen over the book, sized to the visible area (shrinks above the keyboard).
         'fixed inset-x-0 top-[var(--ask-vv-top,0px)] z-40 h-[var(--ask-vv-height,100dvh)] pt-[env(safe-area-inset-top)]',
-        'md:static md:z-auto md:h-auto md:pt-0',
+        'md:relative md:z-10 md:h-auto md:pt-0',
         className
       )}
     >

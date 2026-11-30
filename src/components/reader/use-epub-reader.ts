@@ -10,6 +10,7 @@ import { highlightStyles, type ReaderTokens } from '@/components/reader/reader-t
 import {
   EDGE_ACTIVE_MS,
   EDGE_HOLD_MS,
+  LONG_PRESS_MS,
   TOUCH_SLOP_PX,
   canTurnWithinSection,
   edgePushAllowed,
@@ -20,6 +21,19 @@ import {
   type LastEdgeTurn,
   type PageDirection,
 } from '@/components/reader/reader-gestures';
+import {
+  CHAPTER_IN_MS,
+  CHAPTER_OUT_MS,
+  FLICK_PAUSE_MS,
+  MOBILE_VIEWPORT_MAX_PX,
+  PAGE_TURN_EASE,
+  SNAP_BACK_MS,
+  computeDragOffset,
+  computeTurnDurationMs,
+  computeTurnOverlayMetrics,
+  decideSwipeTurn,
+  isMobilePageTurnEligible,
+} from '@/components/reader/page-turn-animation';
 import { resolveBookLink } from '@/components/reader/book-links';
 import { sanitizeSection } from '@/components/reader/sanitize-section';
 import { scaleBookFonts } from '@/components/reader/scale-book-fonts';
@@ -100,6 +114,8 @@ interface Options extends Callbacks {
   /** Two pages side by side on wide screens; otherwise one column fills the page (the default). */
   twoPages: boolean;
   container: HTMLElement | null;
+  /** Optional overlay host for the Kindle-style mobile page-turn edge shadow (updated imperatively). */
+  turnOverlay?: HTMLElement | null;
   /** Loads the EPUB bytes (e.g. from the downloaded copy). Defaults to GET /api/books/:id/file. */
   loadBook?: () => Promise<ArrayBuffer>;
 }
@@ -142,6 +158,37 @@ function spreadMode(twoPages: boolean): 'auto' | 'none' {
 function columnGap(container: HTMLElement): number | undefined {
   const touch = window.matchMedia('(pointer: coarse)').matches;
   return touch && container.clientWidth < SPREAD_MIN_WIDTH ? TOUCH_GAP_PX : undefined;
+}
+
+function isMobileTurnAnimationEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  return isMobilePageTurnEligible({
+    coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+    narrowViewport: window.matchMedia(`(max-width: ${MOBILE_VIEWPORT_MAX_PX}px)`).matches,
+    reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  });
+}
+
+function sectionTurnState(
+  rendition: Rendition,
+  direction: PageDirection
+): { canTurnInSection: boolean; atBookBoundary: boolean } {
+  const current: unknown = rendition.location;
+  if (!current || typeof current !== 'object' || !('start' in current)) {
+    return { canTurnInSection: false, atBookBoundary: false };
+  }
+  const loc = rendition.location;
+  const atBookBoundary = direction === 1 ? Boolean(loc.atEnd) : Boolean(loc.atStart);
+  const startDisplayed = loc.start?.displayed;
+  const endDisplayed = loc.end?.displayed;
+  const canTurnInSection =
+    Boolean(startDisplayed && endDisplayed) &&
+    canTurnWithinSection(direction, {
+      startPage: startDisplayed.page,
+      endPage: endDisplayed.page,
+      total: endDisplayed.total,
+    });
+  return { canTurnInSection, atBookBoundary };
 }
 
 function flattenToc(items: NavItem[]): NavItem[] {
@@ -358,6 +405,9 @@ export function useEpubReader(options: Options): EpubReader {
   const pointerSide = useRef<PageDirection | null>(null); // the finger/mouse is past this page edge
   const pageDelta = useRef(0); // scroll distance of one page turn (epub.js layout delta)
   const appliedTwoPages = useRef<boolean | null>(null);
+  // Active mobile page-turn transition (interrupt-safe: rapid turns flush or cancel cleanly).
+  const activeTurn = useRef<{ cancel: (commitPending: boolean) => void } | null>(null);
+  const lastDragEndAt = useRef(0);
 
   // Latest options without re-creating the rendition.
   const latest = useRef(options);
@@ -643,10 +693,289 @@ export function useEpubReader(options: Options): EpubReader {
     contentsList(rendition).forEach((contents) => contents.window.getSelection()?.removeAllRanges());
   }, [endSelection]);
 
+  // ── Kindle-style mobile page-turn animation ─────────────────────────────
+  const activeView = useCallback((): HTMLElement | null => {
+    return latest.current.container?.querySelector<HTMLElement>('.epub-view') ?? null;
+  }, []);
+
+  const hideTurnOverlay = useCallback((): void => {
+    const overlay = latest.current.turnOverlay;
+    if (!overlay) return;
+    overlay.style.opacity = '0';
+    overlay.removeAttribute('data-active');
+    const shadow = overlay.querySelector<HTMLElement>('[data-slot="page-turn-shadow"]');
+    const shade = overlay.querySelector<HTMLElement>('[data-slot="page-turn-shade"]');
+    for (const el of [shadow, shade]) {
+      if (!el) continue;
+      el.style.transition = 'none';
+      el.style.transform = '';
+      el.style.opacity = '0';
+    }
+  }, []);
+
+  const paintDragOverlay = useCallback((offsetX: number, pageWidth: number): void => {
+    const overlay = latest.current.turnOverlay;
+    if (!overlay) return;
+    const { seamX, shadowOpacity, shadeOpacity } = computeTurnOverlayMetrics(offsetX, pageWidth);
+    const shadow = overlay.querySelector<HTMLElement>('[data-slot="page-turn-shadow"]');
+    const shade = overlay.querySelector<HTMLElement>('[data-slot="page-turn-shade"]');
+    overlay.style.opacity = shadowOpacity > 0 ? '1' : '0';
+    if (shadowOpacity > 0) overlay.setAttribute('data-active', 'true');
+    else overlay.removeAttribute('data-active');
+    if (shadow) {
+      shadow.style.transition = 'none';
+      shadow.style.transform = `translate3d(${seamX}px, 0, 0)`;
+      shadow.style.opacity = String(shadowOpacity);
+    }
+    if (shade) {
+      shade.style.transition = 'none';
+      shade.style.transform = `translate3d(${seamX}px, 0, 0)`;
+      shade.style.opacity = String(shadeOpacity);
+    }
+  }, []);
+
+  const cancelActiveTurn = useCallback((commitPending: boolean): void => {
+    const running = activeTurn.current;
+    if (running) {
+      activeTurn.current = null;
+      running.cancel(commitPending);
+    }
+  }, []);
+
+  const animateSnapBack = useCallback((fromX: number): void => {
+    cancelActiveTurn(false);
+    const view = activeView();
+    if (!view || Math.abs(fromX) < 0.5) {
+      if (view) {
+        view.style.transition = 'none';
+        view.style.transform = '';
+      }
+      hideTurnOverlay();
+      return;
+    }
+
+    const overlay = latest.current.turnOverlay;
+    const shadow = overlay?.querySelector<HTMLElement>('[data-slot="page-turn-shadow"]');
+    const shade = overlay?.querySelector<HTMLElement>('[data-slot="page-turn-shade"]');
+    const pageWidth = pageDelta.current || scroller.current?.clientWidth || view.clientWidth;
+    const targetSeam = fromX <= 0 ? pageWidth : 0;
+
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      view.removeEventListener('transitionend', onEnd);
+      if (activeTurn.current?.cancel === cancel) activeTurn.current = null;
+      view.style.transition = 'none';
+      view.style.transform = '';
+      hideTurnOverlay();
+    };
+    const onEnd = (event: TransitionEvent): void => {
+      if (event.target === view && event.propertyName === 'transform') finish();
+    };
+    const cancel = (): void => finish();
+    activeTurn.current = { cancel };
+
+    view.addEventListener('transitionend', onEnd);
+    view.style.transition = `transform ${SNAP_BACK_MS}ms ${PAGE_TURN_EASE}`;
+    view.style.transform = 'translate3d(0px, 0, 0)';
+    if (shadow) {
+      shadow.style.transition = `transform ${SNAP_BACK_MS}ms ${PAGE_TURN_EASE}, opacity ${SNAP_BACK_MS}ms ease-out`;
+      shadow.style.transform = `translate3d(${targetSeam}px, 0, 0)`;
+      shadow.style.opacity = '0';
+    }
+    if (shade) {
+      shade.style.transition = `transform ${SNAP_BACK_MS}ms ${PAGE_TURN_EASE}, opacity ${SNAP_BACK_MS}ms ease-out`;
+      shade.style.transform = `translate3d(${targetSeam}px, 0, 0)`;
+      shade.style.opacity = '0';
+    }
+    const timer = window.setTimeout(finish, SNAP_BACK_MS + 60);
+  }, [activeView, cancelActiveTurn, hideTurnOverlay]);
+
+  /**
+   * Turns the page, using the Kindle-style slide + cast shadow animation on mobile
+   * (and instant jumps on desktop or when prefers-reduced-motion is set).
+   */
+  const turnPage = useCallback((direction: PageDirection, initialDragX = 0): void => {
+    const rendition = renditionRef.current;
+    if (!rendition) return;
+    // Rapid taps/swipes finalize any in-flight turn immediately before starting the next one.
+    cancelActiveTurn(true);
+    cancelAnchorHold();
+    clearSelection();
+
+    const step = (): Promise<void> =>
+      (direction === 1 ? rendition.next() : rendition.prev()).catch(() => undefined);
+
+    const { canTurnInSection, atBookBoundary } = sectionTurnState(rendition, direction);
+    if (atBookBoundary) {
+      if (initialDragX !== 0) animateSnapBack(initialDragX);
+      return;
+    }
+
+    const view = activeView();
+    const pageWidth = pageDelta.current || scroller.current?.clientWidth || 0;
+    if (!isMobileTurnAnimationEnabled() || !view || pageWidth <= 0) {
+      if (view) {
+        view.style.transition = 'none';
+        view.style.transform = '';
+      }
+      hideTurnOverlay();
+      void step();
+      return;
+    }
+
+    const overlay = latest.current.turnOverlay;
+    const shadow = overlay?.querySelector<HTMLElement>('[data-slot="page-turn-shadow"]');
+    const shade = overlay?.querySelector<HTMLElement>('[data-slot="page-turn-shade"]');
+
+    if (canTurnInSection) {
+      const targetX = -direction * pageWidth;
+      const remaining = Math.abs(targetX - initialDragX);
+      const duration = computeTurnDurationMs(remaining, pageWidth);
+      const startSeam = direction === 1 ? pageWidth + initialDragX : initialDragX;
+      const endSeam = direction === 1 ? -48 : pageWidth;
+
+      // Latch the starting state (needed when triggered by a margin tap with initialDragX === 0).
+      view.style.transition = 'none';
+      view.style.transform = `translate3d(${initialDragX}px, 0, 0)`;
+      if (overlay) {
+        overlay.style.opacity = '1';
+        overlay.setAttribute('data-active', 'true');
+      }
+      if (shadow) {
+        shadow.style.transition = 'none';
+        shadow.style.transform = `translate3d(${startSeam}px, 0, 0)`;
+        shadow.style.opacity = initialDragX === 0 ? '0.65' : shadow.style.opacity || '0.75';
+      }
+      if (shade) {
+        shade.style.transition = 'none';
+        shade.style.transform = `translate3d(${startSeam}px, 0, 0)`;
+        shade.style.opacity = initialDragX === 0 ? '0.55' : shade.style.opacity || '0.55';
+      }
+      void view.offsetWidth;
+
+      let settled = false;
+      const complete = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        view.removeEventListener('transitionend', onEnd);
+        if (activeTurn.current?.cancel === cancel) activeTurn.current = null;
+        if (commit) {
+          void step().finally(() => {
+            view.style.transition = 'none';
+            view.style.transform = '';
+            hideTurnOverlay();
+          });
+        } else {
+          view.style.transition = 'none';
+          view.style.transform = '';
+          hideTurnOverlay();
+        }
+      };
+      const onEnd = (event: TransitionEvent): void => {
+        if (event.target === view && event.propertyName === 'transform') complete(true);
+      };
+      const cancel = (commitPending: boolean): void => complete(commitPending);
+      activeTurn.current = { cancel };
+
+      view.addEventListener('transitionend', onEnd);
+      view.style.transition = `transform ${duration}ms ${PAGE_TURN_EASE}`;
+      view.style.transform = `translate3d(${targetX}px, 0, 0)`;
+      if (shadow) {
+        shadow.style.transition = `transform ${duration}ms ${PAGE_TURN_EASE}, opacity ${duration}ms ease-out`;
+        shadow.style.transform = `translate3d(${endSeam}px, 0, 0)`;
+        shadow.style.opacity = '0';
+      }
+      if (shade) {
+        shade.style.transition = `transform ${duration}ms ${PAGE_TURN_EASE}, opacity ${duration}ms ease-out`;
+        shade.style.transform = `translate3d(${endSeam}px, 0, 0)`;
+        shade.style.opacity = '0';
+      }
+      const timer = window.setTimeout(() => complete(true), duration + 60);
+      return;
+    }
+
+    // Cross-chapter boundary: slide outgoing section out, swap section, then ease incoming section in.
+    let settled = false;
+    let inTimer: number | undefined;
+    let incomingView: HTMLElement | null = null;
+    const cleanup = (): void => {
+      window.clearTimeout(outTimer);
+      window.clearTimeout(inTimer);
+      view.style.transition = 'none';
+      view.style.transform = '';
+      view.style.opacity = '';
+      if (incomingView) {
+        incomingView.style.transition = 'none';
+        incomingView.style.transform = '';
+        incomingView.style.opacity = '';
+      }
+      hideTurnOverlay();
+    };
+    const cancel = (commitPending: boolean): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (commitPending) void step();
+    };
+    activeTurn.current = { cancel };
+
+    const outOffset = -direction * Math.round(pageWidth * 0.28);
+    if (overlay) {
+      overlay.style.opacity = '1';
+      overlay.setAttribute('data-active', 'true');
+    }
+    if (shadow) {
+      const startSeam = direction === 1 ? pageWidth + initialDragX : initialDragX;
+      shadow.style.transition = 'none';
+      shadow.style.transform = `translate3d(${startSeam}px, 0, 0)`;
+      shadow.style.opacity = '0.6';
+      void view.offsetWidth;
+      shadow.style.transition = `transform ${CHAPTER_OUT_MS}ms ${PAGE_TURN_EASE}, opacity ${CHAPTER_OUT_MS}ms ease-out`;
+      shadow.style.transform = `translate3d(${direction === 1 ? pageWidth * 0.55 : pageWidth * 0.45}px, 0, 0)`;
+      shadow.style.opacity = '0';
+    }
+    view.style.transition = `transform ${CHAPTER_OUT_MS}ms ${PAGE_TURN_EASE}, opacity ${CHAPTER_OUT_MS}ms ease-out`;
+    view.style.transform = `translate3d(${outOffset}px, 0, 0)`;
+    view.style.opacity = '0';
+
+    const outTimer = window.setTimeout(() => {
+      if (settled) return;
+      void step().then(() => {
+        if (settled) return;
+        incomingView = activeView();
+        if (!incomingView) {
+          settled = true;
+          if (activeTurn.current?.cancel === cancel) activeTurn.current = null;
+          hideTurnOverlay();
+          return;
+        }
+        const inStart = direction * Math.round(pageWidth * 0.18);
+        incomingView.style.transition = 'none';
+        incomingView.style.transform = `translate3d(${inStart}px, 0, 0)`;
+        incomingView.style.opacity = '0.35';
+        void incomingView.offsetWidth;
+        incomingView.style.transition = `transform ${CHAPTER_IN_MS}ms ${PAGE_TURN_EASE}, opacity ${CHAPTER_IN_MS}ms ease-out`;
+        incomingView.style.transform = 'translate3d(0px, 0, 0)';
+        incomingView.style.opacity = '1';
+        inTimer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          if (activeTurn.current?.cancel === cancel) activeTurn.current = null;
+          cleanup();
+        }, CHAPTER_IN_MS + 40);
+      });
+    }, CHAPTER_OUT_MS);
+  }, [activeView, animateSnapBack, cancelActiveTurn, cancelAnchorHold, clearSelection, hideTurnOverlay]);
+
   /** Follows a link inside the book (spine href + optional #fragment, from resolveBookLink). */
   const followLink = useCallback(async (target: string): Promise<void> => {
     const rendition = renditionRef.current;
     if (!rendition) return;
+    cancelActiveTurn(false);
     cancelAnchorHold();
     clearSelection();
     await rendition.display(target);
@@ -667,12 +996,23 @@ export function useEpubReader(options: Options): EpubReader {
       restoreAnchor(RESIZE_SETTLE_MS);
       return;
     }
-  }, [cancelAnchorHold, clearSelection, restoreAnchor]);
+  }, [cancelActiveTurn, cancelAnchorHold, clearSelection, restoreAnchor]);
 
   useEffect(() => {
     if (!container) return;
     let cancelled = false;
-    let touchStart: { x: number; y: number; at: number; movedAt: number | null } | null = null;
+    interface TouchDragState {
+      x: number;
+      y: number;
+      at: number;
+      movedAt: number | null;
+      lastX: number;
+      lastAt: number;
+      vx: number;
+      dragging: boolean;
+      dragX: number;
+    }
+    let touchState: TouchDragState | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let remeasureTimer: number | undefined;
 
@@ -699,10 +1039,8 @@ export function useEpubReader(options: Options): EpubReader {
       };
       const rendition = book.renderTo(container, renderOptions);
       renditionRef.current = rendition;
-      const turn = (target: Rendition, direction: PageDirection): void => {
-        cancelAnchorHold();
-        clearSelection();
-        void (direction === 1 ? target.next() : target.prev());
+      const turn = (direction: PageDirection): void => {
+        turnPage(direction);
       };
 
       rendition.hooks.content.register((contents: Contents) => {
@@ -769,6 +1107,143 @@ export function useEpubReader(options: Options): EpubReader {
         };
         doc.addEventListener('pointerup', release);
         doc.addEventListener('pointercancel', release);
+
+        // Mobile touch swipe + interactive 1:1 Kindle-style page drag. Attached directly to the
+        // iframe document so touchcancel (iOS back-edge swipe, long-press selection takeover) is
+        // always caught and the page can never stay offset. Uses screenX/screenY so translating
+        // .epub-view never shifts the coordinate reference.
+        doc.addEventListener(
+          'touchstart',
+          (event: TouchEvent) => {
+            const touch = event.changedTouches[0];
+            if (!touch || event.touches.length !== 1) {
+              if (touchState?.dragging) animateSnapBack(touchState.dragX);
+              touchState = null;
+              return;
+            }
+            const now = Date.now();
+            touchState = {
+              x: touch.screenX,
+              y: touch.screenY,
+              at: now,
+              movedAt: null,
+              lastX: touch.screenX,
+              lastAt: now,
+              vx: 0,
+              dragging: false,
+              dragX: 0,
+            };
+            touchSelectionChanged.current = false;
+          },
+          { passive: true }
+        );
+
+        doc.addEventListener(
+          'touchmove',
+          (event: TouchEvent) => {
+            const touch = event.changedTouches[0];
+            if (!touch || !touchState) return;
+            if (event.touches.length !== 1 || selectionActive.current || touchSelectionChanged.current) {
+              if (touchState.dragging) animateSnapBack(touchState.dragX);
+              touchState = null;
+              return;
+            }
+            const now = Date.now();
+            const dx = touch.screenX - touchState.x;
+            const dy = touch.screenY - touchState.y;
+            if (touchState.movedAt === null && Math.hypot(dx, dy) > TOUCH_SLOP_PX) {
+              touchState.movedAt = now;
+            }
+            const dt = now - touchState.lastAt;
+            if (dt > 0) {
+              const instant = (touch.screenX - touchState.lastX) / dt;
+              touchState.vx = touchState.vx === 0 ? instant : touchState.vx * 0.65 + instant * 0.35;
+              touchState.lastX = touch.screenX;
+              touchState.lastAt = now;
+            }
+            if (!touchState.dragging) {
+              const holdMs = (touchState.movedAt ?? now) - touchState.at;
+              if (
+                isMobileTurnAnimationEnabled() &&
+                touchState.movedAt !== null &&
+                holdMs < LONG_PRESS_MS &&
+                Math.abs(dx) > Math.abs(dy) * 1.15
+              ) {
+                cancelActiveTurn(true);
+                touchState.dragging = true;
+              }
+            }
+            if (!touchState.dragging) return;
+
+            const view = activeView();
+            const pageWidth = pageDelta.current || scroller.current?.clientWidth || window.innerWidth;
+            if (!view || pageWidth <= 0) return;
+            const dir: PageDirection = dx < 0 ? 1 : -1;
+            const { canTurnInSection, atBookBoundary } = sectionTurnState(rendition, dir);
+            const dragX = computeDragOffset({ dx, pageWidth, canTurnInSection, atBookBoundary });
+            touchState.dragX = dragX;
+            view.style.transition = 'none';
+            view.style.transform = `translate3d(${dragX}px, 0, 0)`;
+            paintDragOverlay(dragX, pageWidth);
+          },
+          { passive: true }
+        );
+
+        doc.addEventListener(
+          'touchend',
+          (event: TouchEvent) => {
+            const touch = event.changedTouches[0];
+            const state = touchState;
+            touchState = null;
+            if (!touch || !state) return;
+
+            const dx = touch.screenX - state.x;
+            const dy = touch.screenY - state.y;
+            if (state.dragging) {
+              lastDragEndAt.current = Date.now();
+              const pageWidth = pageDelta.current || scroller.current?.clientWidth || window.innerWidth;
+              const dragDir: PageDirection = dx < 0 ? 1 : -1;
+              const { atBookBoundary } = sectionTurnState(rendition, dragDir);
+              const releaseVelocity = Date.now() - state.lastAt > FLICK_PAUSE_MS ? 0 : state.vx;
+              const commitDir =
+                selectionActive.current || touchSelectionChanged.current
+                  ? null
+                  : decideSwipeTurn({
+                      dx,
+                      velocityPxPerMs: releaseVelocity,
+                      pageWidth,
+                      canTurnBook: !atBookBoundary,
+                    });
+              if (commitDir) turnPage(commitDir, state.dragX);
+              else animateSnapBack(state.dragX);
+              return;
+            }
+
+            const direction = swipeDirection({
+              dx,
+              dy,
+              holdMs: (state.movedAt ?? Date.now()) - state.at,
+              selectionChanged: touchSelectionChanged.current,
+              selectionActive: selectionActive.current,
+            });
+            if (direction) turn(direction);
+          },
+          { passive: true }
+        );
+
+        doc.addEventListener(
+          'touchcancel',
+          () => {
+            const state = touchState;
+            touchState = null;
+            if (state?.dragging) {
+              lastDragEndAt.current = Date.now();
+              animateSnapBack(state.dragX);
+            }
+          },
+          { passive: true }
+        );
+
         // Touch screens: Android Chrome opens its "Copy · Select all" menu from the long-press context
         // menu event; cancelling it keeps the selection and its handles but drops that menu, which would
         // otherwise sit on top of our own toolbar. (iOS cannot be stopped; the toolbar is placed clear of it.)
@@ -784,6 +1259,7 @@ export function useEpubReader(options: Options): EpubReader {
       });
 
       rendition.on('resized', () => {
+        cancelActiveTurn(false);
         clearSelection(); // the layout moves under it
         restoreAnchor(RESIZE_SETTLE_MS);
       });
@@ -797,6 +1273,7 @@ export function useEpubReader(options: Options): EpubReader {
 
       // A tap on the text never turns the page (only the side margins and swipes do): it toggles the chrome.
       rendition.on('click', (event: MouseEvent, contents: Contents) => {
+        if (Date.now() - lastDragEndAt.current < 250) return;
         const selection = contents.window.getSelection();
         if (selection && !selection.isCollapsed) return;
         if (event.target instanceof Element && event.target.closest('a')) return;
@@ -806,36 +1283,10 @@ export function useEpubReader(options: Options): EpubReader {
       });
 
       rendition.on('keydown', (event: KeyboardEvent) => {
-        if (event.key === 'ArrowLeft') turn(rendition, -1);
-        if (event.key === 'ArrowRight') turn(rendition, 1);
+        if (event.key === 'ArrowLeft') turn(-1);
+        if (event.key === 'ArrowRight') turn(1);
         if (isFullscreenKey(event)) latest.current.onToggleFullscreen();
         if (event.key === 'Escape') latest.current.onEscape();
-      });
-
-      rendition.on('touchstart', (event: TouchEvent) => {
-        const touch = event.changedTouches[0];
-        touchStart =
-          touch && event.touches.length === 1 ? { x: touch.screenX, y: touch.screenY, at: Date.now(), movedAt: null } : null;
-        touchSelectionChanged.current = false;
-      });
-      rendition.on('touchmove', (event: TouchEvent) => {
-        const touch = event.changedTouches[0];
-        if (!touch || !touchStart || touchStart.movedAt !== null) return;
-        const moved = Math.hypot(touch.screenX - touchStart.x, touch.screenY - touchStart.y);
-        if (moved > TOUCH_SLOP_PX) touchStart.movedAt = Date.now();
-      });
-      rendition.on('touchend', (event: TouchEvent) => {
-        const touch = event.changedTouches[0];
-        if (!touch || !touchStart) return;
-        const direction = swipeDirection({
-          dx: touch.screenX - touchStart.x,
-          dy: touch.screenY - touchStart.y,
-          holdMs: (touchStart.movedAt ?? Date.now()) - touchStart.at,
-          selectionChanged: touchSelectionChanged.current,
-          selectionActive: selectionActive.current,
-        });
-        touchStart = null;
-        if (direction) turn(rendition, direction);
       });
 
       await book.ready;
@@ -900,6 +1351,7 @@ export function useEpubReader(options: Options): EpubReader {
 
     return () => {
       cancelled = true;
+      cancelActiveTurn(false);
       resizeObserver?.disconnect();
       window.clearTimeout(remeasureTimer);
       window.clearTimeout(anchorTimer.current);
@@ -918,7 +1370,9 @@ export function useEpubReader(options: Options): EpubReader {
     container,
     report,
     restoreAnchor,
-    cancelAnchorHold,
+    activeView,
+    animateSnapBack,
+    cancelActiveTurn,
     checkAnchor,
     clearSelection,
     endSelection,
@@ -926,9 +1380,11 @@ export function useEpubReader(options: Options): EpubReader {
     guardScroll,
     handleSelectionChange,
     pageBox,
+    paintDragOverlay,
     pushEdge,
     refreshMarks,
     scheduleReport,
+    turnPage,
   ]);
 
   // Re-style open iframes when the theme or typography changes, then
@@ -1035,6 +1491,7 @@ export function useEpubReader(options: Options): EpubReader {
       console.error('[reader] passage lookup', error);
     }
 
+    cancelActiveTurn(false);
     cancelAnchorHold();
     await rendition.display(cfi ?? section.href);
     if (cfi && flashTokens.current) {
@@ -1042,7 +1499,7 @@ export function useEpubReader(options: Options): EpubReader {
       rendition.annotations.highlight(flashCfi, {}, () => undefined, 'nc-flash', highlightStyles(flashTokens.current, 'yellow'));
       window.setTimeout(() => rendition.annotations.remove(flashCfi, 'highlight'), FLASH_MS);
     }
-  }, [cancelAnchorHold]);
+  }, [cancelActiveTurn, cancelAnchorHold]);
 
   const pageExcerpt = useCallback((): string | null => {
     const rendition = renditionRef.current;
@@ -1074,19 +1531,16 @@ export function useEpubReader(options: Options): EpubReader {
     status,
     toc,
     next: useCallback(() => {
-      cancelAnchorHold();
-      clearSelection();
-      void renditionRef.current?.next();
-    }, [cancelAnchorHold, clearSelection]),
+      turnPage(1);
+    }, [turnPage]),
     prev: useCallback(() => {
-      cancelAnchorHold();
-      clearSelection();
-      void renditionRef.current?.prev();
-    }, [cancelAnchorHold, clearSelection]),
+      turnPage(-1);
+    }, [turnPage]),
     display: useCallback((target: string) => {
+      cancelActiveTurn(false);
       cancelAnchorHold();
       void renditionRef.current?.display(target);
-    }, [cancelAnchorHold]),
+    }, [cancelActiveTurn, cancelAnchorHold]),
     goToPassage,
     clearSelection,
     renderHighlights,

@@ -22,6 +22,7 @@ import {
   READER_SCALE_MIN,
   READER_SCALE_MAX,
   READER_SCALE_STEP,
+  isTexturedReaderTheme,
   matchesReaderPreset,
 } from '@/lib/reader-options';
 
@@ -79,8 +80,11 @@ export function ReaderSettingsSheet({
   const font = READER_FONTS.find((option) => option.value === preferences.font_family);
   const theme = READER_THEMES.find((option) => option.value === preferences.theme);
   // Keep the sample short enough for the largest text size; iframe-only layout centres it.
+  const previewVignette = isTexturedReaderTheme(preferences.theme)
+    ? 'body::before{content:"";position:fixed;inset:0;pointer-events:none;background-image:linear-gradient(90deg,rgba(46,37,25,0.095) 0%,rgba(46,37,25,0.03) 6%,transparent 15%,transparent 91%,rgba(46,37,25,0.045) 100%),radial-gradient(ellipse at 50% 48%,transparent 58%,rgba(46,37,25,0.065) 100%)}'
+    : '';
   const preview = `<!doctype html><html lang="en"><head><style>${previewCss}
-html{padding:0!important}body{margin:0;min-height:100vh;display:grid;align-content:center}</style></head><body><p style="margin:0">A quiet page, <em>another world.</em></p></body></html>`;
+html{padding:0!important}body{margin:0;padding:16px;box-sizing:border-box;min-height:100vh;display:grid;align-content:center}${previewVignette}</style></head><body><p style="margin:0">A quiet page, <em>another world.</em></p></body></html>`;
 
   const scale = Math.round((values.font_scale ?? 1) * 10) / 10;
 
@@ -113,7 +117,7 @@ html{padding:0!important}body{margin:0;min-height:100vh;display:grid;align-conte
               <span>Live preview</span><span>{theme?.label} · {font?.label}</span>
             </div>
             <iframe title="Reading preview" sandbox="allow-same-origin" tabIndex={-1} srcDoc={preview}
-              className="pointer-events-none h-40 w-full rounded-xl border-0 bg-background p-4 shadow-ambient" />
+              className="pointer-events-none h-40 w-full rounded-xl border-0 bg-background shadow-ambient" />
             {preferences.font_family === 'original' && <p className="text-body-sm text-on-surface-variant">The publisher’s font appears in the book.</p>}
           </section>
           <Section title="Theme">

@@ -27,7 +27,7 @@ const SHELL_PREFIX = ${JSON.stringify(SHELL_CACHE_PREFIX)};
 const SHELL_CACHE = SHELL_PREFIX + BUILD_ID;
 const IMAGE_CACHE = ${JSON.stringify(IMAGE_CACHE_NAME)};
 const SHELL_PAGES = ${JSON.stringify(OFFLINE_SHELL_PAGES)};
-const EXTRA_ASSETS = ['/icon.png', '/manifest.webmanifest'];
+const EXTRA_ASSETS = ['/icon.png', '/manifest.webmanifest', '/textures/print-paper-grain.png'];
 const MAX_ASSETS = 400;
 const MAX_DEPTH = 3;
 
@@ -41,7 +41,7 @@ function sameOrigin(url) {
 }
 
 function isPrecachedPublicAsset(pathname) {
-  return pathname.startsWith('/fonts/') || EXTRA_ASSETS.includes(pathname);
+  return pathname.startsWith('/fonts/') || pathname.startsWith('/textures/') || EXTRA_ASSETS.includes(pathname);
 }
 
 function extractRefs(text, baseUrl, isCss) {
@@ -56,7 +56,7 @@ function extractRefs(text, baseUrl, isCss) {
       try {
         const url = new URL(raw, baseUrl);
         if (!sameOrigin(url)) continue;
-        if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/fonts/')) {
+        if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/fonts/') || url.pathname.startsWith('/textures/')) {
           out.add(url.pathname);
         }
       } catch (e) {
@@ -221,6 +221,11 @@ self.addEventListener('fetch', (event) => {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return; // blob:, data:, chrome-extension:
 
+  if (sameOrigin(url) && isPrecachedPublicAsset(url.pathname)) {
+    event.respondWith(cacheFirstPublic(request));
+    return;
+  }
+
   if (request.destination === 'image') {
     if (sameOrigin(url) && url.pathname.startsWith('/api/')) return;
     event.respondWith(handleImage(request));
@@ -238,9 +243,6 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/_next/static/')) {
     event.respondWith(cacheFirstStatic(request));
     return;
-  }
-  if (isPrecachedPublicAsset(url.pathname)) {
-    event.respondWith(cacheFirstPublic(request));
   }
 });
 `;

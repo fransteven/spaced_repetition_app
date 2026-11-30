@@ -1,0 +1,1 @@
+ALTER TYPE "public"."reader_theme" ADD VALUE 'print';
