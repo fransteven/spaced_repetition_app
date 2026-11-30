@@ -6,6 +6,7 @@ import {
   TURN_MAX_MS,
   TURN_MIN_MS,
   computeDragOffset,
+  computeLandingScrollLeft,
   computeTurnDurationMs,
   computeTurnOverlayMetrics,
   decideSwipeTurn,
@@ -73,5 +74,25 @@ describe('mobile Kindle page-turn animation rules', () => {
     expect(midBackward.direction).toBe(-1);
     expect(midBackward.seamX).toBe(120);
     expect(midBackward.shadowOpacity).toBeGreaterThan(0.7);
+  });
+
+  it('lands exactly one page away inside the section, and defers to epub.js at its edges', () => {
+    const page = { delta: 400, viewportWidth: 400, scrollWidth: 2000 };
+    expect(computeLandingScrollLeft({ ...page, scrollLeft: 0, direction: 1 })).toBe(400);
+    expect(computeLandingScrollLeft({ ...page, scrollLeft: 1200, direction: 1 })).toBe(1600);
+    // Last page of the section: the next one is in another iframe.
+    expect(computeLandingScrollLeft({ ...page, scrollLeft: 1600, direction: 1 })).toBeNull();
+
+    expect(computeLandingScrollLeft({ ...page, scrollLeft: 800, direction: -1 })).toBe(400);
+    expect(computeLandingScrollLeft({ ...page, scrollLeft: 300, direction: -1 })).toBe(0);
+    // First page of the section.
+    expect(computeLandingScrollLeft({ ...page, scrollLeft: 0, direction: -1 })).toBeNull();
+  });
+
+  it('refuses to compute a landing from an unmeasured layout', () => {
+    const base = { scrollLeft: 0, direction: 1 as const, viewportWidth: 400, scrollWidth: 2000 };
+    expect(computeLandingScrollLeft({ ...base, delta: 0 })).toBeNull();
+    expect(computeLandingScrollLeft({ ...base, delta: Number.NaN })).toBeNull();
+    expect(computeLandingScrollLeft({ ...base, delta: 400, viewportWidth: 0 })).toBeNull();
   });
 });

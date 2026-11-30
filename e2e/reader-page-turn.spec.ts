@@ -72,6 +72,57 @@ test('full swipe and margin tap animate smoothly and settle cleanly on the new p
   await expect.poll(async () => page.evaluate(() => document.querySelector<HTMLElement>('.epub-view')?.style.transform ?? '')).toBe('');
 });
 
+test('a margin tap never paints the page beyond the destination as the turn lands', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium' || !isTouch(page), 'mobile page-turn animation');
+  // Samples every frame right before paint (ResizeObserver runs after animation frames and layout):
+  // a bad frame has the book already scrolled while the slide transform is still applied, which put
+  // the page after the destination on screen for a moment.
+  const turnFrames = async (testId: 'page-next' | 'page-prev'): Promise<{ moved: number; bad: number }> => {
+    await page.evaluate(() => {
+      document.querySelector('[data-testid="turn-frame-probe"]')?.remove();
+      const element = document.querySelector<HTMLElement>('.epub-container');
+      const start = element?.scrollLeft ?? 0;
+      const probeEl = document.createElement('div');
+      probeEl.dataset.testid = 'turn-frame-probe';
+      probeEl.dataset.start = String(start);
+      probeEl.dataset.bad = '0';
+      probeEl.style.cssText = 'position:fixed;width:1px;height:1px;pointer-events:none;opacity:0';
+      document.body.append(probeEl);
+      new ResizeObserver(() => {
+        const view = document.querySelector<HTMLElement>('.epub-view');
+        const moved = Math.abs((element?.scrollLeft ?? start) - start) >= 1;
+        if (moved && (view?.style.transform ?? '').includes('translate3d(')) {
+          probeEl.dataset.bad = String(Number(probeEl.dataset.bad) + 1);
+        }
+      }).observe(probeEl);
+      const poke = (): void => {
+        if (!probeEl.isConnected) return;
+        probeEl.style.width = probeEl.style.width === '1px' ? '2px' : '1px';
+        requestAnimationFrame(poke);
+      };
+      requestAnimationFrame(poke);
+    });
+    await page.getByTestId(testId).click();
+    await expect.poll(async () => page.evaluate(() => document.querySelector<HTMLElement>('.epub-view')?.style.transform ?? '')).toBe('');
+    await page.waitForTimeout(300);
+    return page.evaluate(() => {
+      const probeEl = document.querySelector<HTMLElement>('[data-testid="turn-frame-probe"]');
+      const start = Number(probeEl?.dataset.start ?? 0);
+      const bad = Number(probeEl?.dataset.bad ?? 0);
+      probeEl?.remove();
+      const left = document.querySelector<HTMLElement>('.epub-container')?.scrollLeft ?? start;
+      return { moved: left - start, bad };
+    });
+  };
+
+  const forward = await turnFrames('page-next');
+  expect(forward.moved).toBeGreaterThan(0);
+  expect(forward.bad).toBe(0);
+  const backward = await turnFrames('page-prev');
+  expect(backward.moved).toBe(-forward.moved);
+  expect(backward.bad).toBe(0);
+});
+
 test('reduced motion skips page-turn animation on mobile', async ({ page }) => {
   test.skip(!isTouch(page), 'mobile reduced-motion check');
   await page.emulateMedia({ reducedMotion: 'reduce' });

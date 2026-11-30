@@ -144,3 +144,37 @@ export function computeTurnOverlayMetrics(offsetX: number, pageWidth: number): T
   const shadeOpacity = progress < 0.005 ? 0 : (1 - progress) * Math.min(1, progress * 3.5);
   return { seamX, shadowOpacity, shadeOpacity, direction };
 }
+
+export interface LandingScrollInput {
+  /** Current `scrollLeft` of the epub.js scroller (`.epub-container`). */
+  scrollLeft: number;
+  /** One page turn of scroll (epub.js `layout.delta`). */
+  delta: number;
+  direction: PageDirection;
+  /** `offsetWidth` of the scroller (what epub.js compares against). */
+  viewportWidth: number;
+  scrollWidth: number;
+}
+
+/**
+ * The `scrollLeft` a page turn lands on when the target page lives in the current section's
+ * iframe, or `null` when it does not (chapter boundary). Mirrors epub.js 0.3.93
+ * `DefaultViewManager.next()` / `prev()` for paginated left-to-right books, so the reader can
+ * scroll and clear the slide transform in the same task: waiting for `rendition.next()` leaves
+ * one or two painted frames with the scroll moved but the view still shifted (a flash of the
+ * page after the destination).
+ */
+export function computeLandingScrollLeft({
+  scrollLeft,
+  delta,
+  direction,
+  viewportWidth,
+  scrollWidth,
+}: LandingScrollInput): number | null {
+  const values = [scrollLeft, delta, viewportWidth, scrollWidth];
+  if (!values.every(Number.isFinite) || delta <= 0 || viewportWidth <= 0) return null;
+  if (direction === 1) {
+    return scrollLeft + viewportWidth + delta <= scrollWidth ? scrollLeft + delta : null;
+  }
+  return scrollLeft > 0 ? Math.max(0, scrollLeft - delta) : null;
+}

@@ -29,6 +29,7 @@ import {
   PAGE_TURN_EASE,
   SNAP_BACK_MS,
   computeDragOffset,
+  computeLandingScrollLeft,
   computeTurnDurationMs,
   computeTurnOverlayMetrics,
   decideSwipeTurn,
@@ -832,6 +833,19 @@ export function useEpubReader(options: Options): EpubReader {
 
     if (canTurnInSection) {
       const targetX = -direction * pageWidth;
+      // Where the turn lands, when we can scroll there ourselves (left-to-right books only, as
+      // epub.js's own RTL paging scrolls differently). See computeLandingScrollLeft.
+      const element = scroller.current;
+      const landing =
+        element && getComputedStyle(element).direction !== 'rtl'
+          ? computeLandingScrollLeft({
+              scrollLeft: element.scrollLeft,
+              delta: pageWidth,
+              direction,
+              viewportWidth: element.offsetWidth,
+              scrollWidth: element.scrollWidth,
+            })
+          : null;
       const remaining = Math.abs(targetX - initialDragX);
       const duration = computeTurnDurationMs(remaining, pageWidth);
       const startSeam = direction === 1 ? pageWidth + initialDragX : initialDragX;
@@ -863,7 +877,23 @@ export function useEpubReader(options: Options): EpubReader {
         window.clearTimeout(timer);
         view.removeEventListener('transitionend', onEnd);
         if (activeTurn.current?.cancel === cancel) activeTurn.current = null;
-        if (commit) {
+        if (commit && element && landing !== null) {
+          // Scroll and clear the slide in the same task, so they reach the screen in the same frame.
+          // Awaiting rendition.next() instead scrolls in one animation frame and settles a frame or two
+          // later, which painted the page after the destination for a moment.
+          const before = element.scrollLeft;
+          view.style.transition = 'none';
+          view.style.transform = '';
+          element.scrollLeft = landing;
+          hideTurnOverlay();
+          if (Math.abs(element.scrollLeft - before) < 1) {
+            void step(); // the layout changed under us: let epub.js turn the page
+          } else {
+            // Its scroll listener usually reports this too, but skips one event after a silent jump
+            // (display) that did not scroll, so report explicitly; `relocated` updates page + progress.
+            void rendition.reportLocation().catch(() => undefined);
+          }
+        } else if (commit) {
           void step().finally(() => {
             view.style.transition = 'none';
             view.style.transform = '';
