@@ -10,6 +10,7 @@ import { useRouter } from "next/navigation"
 import { AlertCircle, Eye, EyeOff } from "lucide-react"
 
 import { AuthShell } from "@/components/auth/auth-shell"
+import { safeCallback } from "@/lib/oauth/safe-callback"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
@@ -41,6 +42,12 @@ export default function SignInPage() {
       })
       if (res?.error) {
         setServerError("Invalid email or password")
+        return
+      }
+      // Back to the OAuth consent page when an AI app sent the user here; otherwise home.
+      const callback = safeCallback(new URLSearchParams(window.location.search).get("callbackUrl"))
+      if (callback) {
+        window.location.assign(callback)
         return
       }
       router.push("/")

@@ -34,6 +34,11 @@ export const UpdateDeckSchema = z.object({
   subject:     z.string().min(1).max(50).optional(),
 });
 
+/** Topic tags on a card: short words, at most 10 (MCP tools and bulk edits). */
+export const CardTagsSchema = z.array(z.string().trim().min(1).max(40)).max(10);
+
+export const CardStateSchema = z.enum(['new', 'learning', 'review', 'relearning']);
+
 export const CreateCardSchema = z.object({
   deck_id:     DbIdSchema,
   front:       z.string().min(1).max(2000),
@@ -375,9 +380,30 @@ export type MindMapFormValues = z.infer<typeof MindMapFormSchema>;
 
 export const CreateApiTokenSchema = z.object({
   name: z.string().trim().min(1, 'Name the connection').max(60, 'Keep it under 60 characters'),
+  access: z.enum(['read', 'write']),
 });
 
 export type CreateApiTokenValues = z.infer<typeof CreateApiTokenSchema>;
+
+// ── OAuth consent (MCP connectors) ──────────────────────────────────────────────
+export const OAuthAuthorizeParamsSchema = z.object({
+  client_id:             z.string().max(200).optional(),
+  redirect_uri:          z.string().max(2000).optional(),
+  response_type:         z.string().max(50).optional(),
+  code_challenge:        z.string().max(200).optional(),
+  code_challenge_method: z.string().max(20).optional(),
+  scope:                 z.string().max(200).optional(),
+  state:                 z.string().max(2000).optional(),
+  resource:              z.string().max(2000).optional(),
+});
+
+export type OAuthAuthorizeParams = z.infer<typeof OAuthAuthorizeParamsSchema>;
+
+export const OAuthConsentSchema = z.object({
+  access: z.enum(['read', 'write']),
+});
+
+export type OAuthConsentValues = z.infer<typeof OAuthConsentSchema>;
 
 // ── Canvases (LLM-written HTML explainers) ──────────────────────────────────────
 export const CanvasTitleSchema = z
@@ -400,3 +426,10 @@ export const CreateCanvasSchema = z.object({
 
 export const RenameCanvasSchema = z.object({ title: CanvasTitleSchema });
 export type RenameCanvasValues = z.infer<typeof RenameCanvasSchema>;
+
+/** "Paste HTML" in the Canvases page: for assistants without a connector (e.g. Gemini on the web). */
+export const PasteCanvasSchema = z.object({
+  title: z.string().trim().max(MAX_CANVAS_TITLE_LENGTH, `Keep the title under ${MAX_CANVAS_TITLE_LENGTH} characters`),
+  html:  CanvasHtmlSchema,
+});
+export type PasteCanvasValues = z.infer<typeof PasteCanvasSchema>;

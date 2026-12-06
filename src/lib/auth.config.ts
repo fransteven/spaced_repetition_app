@@ -1,6 +1,8 @@
 import type { NextAuthConfig } from 'next-auth';
 import { NextResponse } from 'next/server';
 
+import { safeCallback } from '@/lib/oauth/safe-callback';
+
 const AUTH_ROUTES = ['/login', '/register'];
 const PROTECTED_ROUTE_PREFIXES = ['/', '/decks', '/study', '/reminders', '/mind-maps'];
 
@@ -28,7 +30,9 @@ export const authConfig: NextAuthConfig = {
       const isLoggedIn = !!auth?.user;
 
       if (isAuthRoute(nextUrl.pathname) && isLoggedIn) {
-        return NextResponse.redirect(new URL('/', nextUrl));
+        // A signed-in user sent to /login by the OAuth consent page goes straight back to it.
+        const callback = safeCallback(nextUrl.searchParams.get('callbackUrl'));
+        return NextResponse.redirect(new URL(callback ?? '/', nextUrl));
       }
 
       if (isProtectedRoute(nextUrl.pathname)) {

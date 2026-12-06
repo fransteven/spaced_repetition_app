@@ -10,6 +10,7 @@ import { useRouter } from "next/navigation"
 import { AlertCircle, CheckCircle2 } from "lucide-react"
 
 import { AuthShell } from "@/components/auth/auth-shell"
+import { safeCallback } from "@/lib/oauth/safe-callback"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
@@ -81,6 +82,11 @@ export default function SignUpPage() {
       })
       if (signInResult?.error) {
         setServerError("Account created, but automatic sign-in failed. Please sign in.")
+        return
+      }
+      const callback = safeCallback(new URLSearchParams(window.location.search).get("callbackUrl"))
+      if (callback) {
+        window.location.assign(callback)
         return
       }
       router.push("/")
