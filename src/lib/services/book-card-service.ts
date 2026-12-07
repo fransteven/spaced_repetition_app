@@ -1,11 +1,11 @@
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { bookAnnotations, books, cardSources, cards, decks } from '@/lib/db/schema';
 import { callLlmService } from '@/lib/llm-client';
 import { assertBookOwnership } from '@/lib/services/book-service';
 import { createAnnotation, type BookAnnotation } from '@/lib/services/annotation-service';
-import { createCardForUser } from '@/lib/services/card-service';
+import { createCardForUser, insertCardsWithSchedules } from '@/lib/services/card-service';
 import { createDeckForUser } from '@/lib/services/deck-service';
 import { reserveLlmCall } from '@/lib/services/llm-usage-service';
 import { ServiceError } from '@/lib/services/service-error';
@@ -159,4 +159,61 @@ export async function createCardFromBook(
   });
 
   return { card_id: card.id, deck, annotation };
+}
+
+export interface HighlightCardInput {
+  annotation_id: string;
+  front: string;
+  back: string;
+  tags?: string[];
+}
+
+export interface HighlightCardsResult {
+  deck: DeckOption;
+  created: { card_id: string; annotation_id: string; front: string }[];
+}
+
+/**
+ * Cards from existing highlights (MCP create_cards_from_highlights): cards, schedules and the
+ * card_sources link back to each passage in one transaction, so "Open in book" works in study.
+ */
+export async function createCardsFromAnnotations(
+  userId: string,
+  deckId: string,
+  items: HighlightCardInput[],
+): Promise<HighlightCardsResult> {
+  if (items.length === 0) throw new ServiceError('VALIDATION_ERROR', 'Send at least one card');
+  const [deckRow] = await db
+    .select({ id: decks.id, name: decks.name, user_id: decks.user_id })
+    .from(decks)
+    .where(eq(decks.id, deckId));
+  if (!deckRow) throw new ServiceError('NOT_FOUND', 'Deck not found');
+  if (deckRow.user_id !== userId) throw new ServiceError('FORBIDDEN', 'Access denied');
+
+  const ids = [...new Set(items.map((item) => item.annotation_id))];
+  const highlights = await db
+    .select({ id: bookAnnotations.id, book_id: bookAnnotations.book_id, cfi_range: bookAnnotations.cfi_range })
+    .from(bookAnnotations)
+    .where(and(inArray(bookAnnotations.id, ids), eq(bookAnnotations.user_id, userId)));
+  const byId = new Map(highlights.map((highlight) => [highlight.id, highlight]));
+  const missing = ids.find((id) => !byId.has(id));
+  if (missing) throw new ServiceError('NOT_FOUND', `Highlight not found: ${missing}`);
+
+  const created = await db.transaction(async (tx) => {
+    const rows = await insertCardsWithSchedules(
+      tx,
+      userId,
+      deckId,
+      items.map((item) => ({ front: item.front, back: item.back, tags: item.tags ?? [], image_url_1: null, image_url_2: null })),
+    );
+    await tx.insert(cardSources).values(
+      rows.map((row, index) => {
+        const highlight = byId.get(items[index].annotation_id);
+        if (!highlight) throw new ServiceError('NOT_FOUND', 'Highlight not found');
+        return { card_id: row.id, user_id: userId, book_id: highlight.book_id, annotation_id: highlight.id, cfi_range: highlight.cfi_range };
+      }),
+    );
+    return rows.map((row, index) => ({ card_id: row.id, annotation_id: items[index].annotation_id, front: row.front }));
+  });
+  return { deck: { id: deckRow.id, name: deckRow.name }, created };
 }

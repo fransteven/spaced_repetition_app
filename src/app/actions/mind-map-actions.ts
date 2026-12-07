@@ -74,7 +74,7 @@ export async function createApiTokenAction(
   const parsed = CreateApiTokenSchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error.issues[0]?.message ?? 'Invalid name');
   return run('[createApiTokenAction]', 'Failed to create the connection', async (userId) => {
-    const created = await createApiToken(userId, parsed.data.name);
+    const created = await createApiToken(userId, parsed.data.name, parsed.data.access);
     revalidatePath('/settings');
     return created;
   });

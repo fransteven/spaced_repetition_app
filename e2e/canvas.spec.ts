@@ -61,3 +61,27 @@ test('upload a canvas, use it, rename it and delete it', async ({ page }, testIn
   await expect(page).toHaveURL(/\/mind-maps\/canvases$/);
   await expect(page.getByRole('link', { name: new RegExp(renamed.replace(/[()]/g, '\\$&')) })).toHaveCount(0);
 });
+
+test('paste HTML copied from Gemini or ChatGPT', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const title = `Pasted ${testInfo.project.name} ${Date.now()}`;
+  const html = counterCanvas(title).buffer.toString('utf8');
+
+  await page.goto('/mind-maps/canvases');
+  await page.getByRole('button', { name: 'Paste HTML' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Save canvas' }).click();
+  await expect(dialog.locator('[aria-invalid="true"]')).toHaveCount(1);
+  await dialog.getByLabel('HTML').fill(html);
+  await dialog.getByRole('button', { name: 'Save canvas' }).click();
+
+  await expect(page).toHaveURL(/\/mind-maps\/canvases\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+  const frame = page.frameLocator(`iframe[title="${title}"]`);
+  await frame.getByRole('button', { name: '0' }).click();
+  await expect(frame.getByRole('button', { name: '1' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Delete canvas' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete canvas' }).click();
+  await expect(page).toHaveURL(/\/mind-maps\/canvases$/);
+});

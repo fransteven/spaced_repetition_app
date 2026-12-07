@@ -13,6 +13,9 @@ import { markBookFailed, processBook } from '@/lib/services/book-service';
 import { failBookIndex } from '@/lib/services/book-index-service';
 import { ServiceError } from '@/lib/services/service-error';
 import { callLlmService } from '@/lib/llm-client';
+import { cleanUpDeletionDrafts } from '@/lib/services/mcp-draft-service';
+import { purgeOldActivity } from '@/lib/services/mcp-activity-service';
+import { purgeExpiredOAuthRows } from '@/lib/services/oauth-service';
 
 // Daily cron at 8:00 AM Colombia time (America/Bogota, UTC-5 year round).
 export const dailyStudyDigest = inngest.createFunction(
@@ -53,6 +56,22 @@ export const purgeVoiceTranscripts = inngest.createFunction(
   async ({ step }) => {
     await step.run('clear-transcripts', () => purgeOldVoiceTranscripts(new Date()));
     return { cleared: true };
+  }
+);
+
+// Expires unconfirmed MCP deletion drafts, drops backups past the 7-day undo window, purges old drafts
+// and activity rows older than 90 days.
+export const mcpDraftsMaintenance = inngest.createFunction(
+  {
+    id: 'mcp-drafts-maintenance',
+    name: 'Clean up AI assistant deletion drafts',
+    triggers: [{ cron: 'TZ=America/Bogota 0 3 * * *' }],
+  },
+  async ({ step }) => {
+    const drafts = await step.run('clean-up-drafts', () => cleanUpDeletionDrafts(new Date()));
+    const activity = await step.run('purge-activity', () => purgeOldActivity(new Date()));
+    const oauth = await step.run('purge-oauth', () => purgeExpiredOAuthRows(new Date()));
+    return { drafts, activity_purged: activity, oauth };
   }
 );
 

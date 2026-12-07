@@ -1,6 +1,7 @@
 import { READER_THEME_VALUES, READER_FONT_VALUES } from '@/lib/reader-options';
 import { sql, type SQL } from 'drizzle-orm';
-import { pgTable, uuid, text, integer, real, timestamp, boolean, pgEnum, primaryKey, index, uniqueIndex, vector, customType } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, integer, real, timestamp, boolean, pgEnum, primaryKey, index, uniqueIndex, vector, customType, jsonb } from 'drizzle-orm/pg-core';
+import type { DeletionBackup, DeletionPreview, DeletionReceipt } from '../services/deletion-backup';
 import type { AdapterAccountType } from '@auth/core/adapters';
 import { EMBEDDING_DIMENSIONS } from '../rag/constants';
 
@@ -340,6 +341,9 @@ export const apiTokens = pgTable('api_tokens', {
   token_hash:   text('token_hash').notNull().unique(),
   token_prefix: text('token_prefix').notNull(),   // first characters, to recognise it in the list
   last_used_at: timestamp('last_used_at'),
+  // What the token may do over MCP ('mcp:read' | 'mcp:write'). Older tokens keep full access.
+  scopes:       text('scopes').array().notNull().default(sql`'{mcp:read,mcp:write}'::text[]`),
+  expires_at:   timestamp('expires_at'),
   created_at:   timestamp('created_at').defaultNow().notNull(),
 }, (table) => [
   index('api_tokens_user_idx').on(table.user_id),
@@ -365,4 +369,120 @@ export const canvases = pgTable('canvases', {
 }, (table) => [
   index('canvases_user_updated_idx').on(table.user_id, table.updated_at),
   index('canvases_deck_idx').on(table.deck_id),
+]);
+
+// Two-step deletions requested by AI assistants over MCP: prepare_delete_* writes a "ready" draft with a
+// preview and the values the assistant must echo back; commit_delete claims it atomically, deletes and keeps a
+// backup so undo_delete can restore the rows for 7 days. Plan: docs/plans/mcp-v2.md (F3).
+export const MCP_DRAFT_KINDS = ['delete_cards', 'delete_deck', 'delete_canvas', 'delete_mind_map'] as const;
+export type McpDraftKind = (typeof MCP_DRAFT_KINDS)[number];
+export const MCP_DRAFT_STATUSES = ['ready', 'committing', 'committed', 'cancelled', 'expired', 'stale', 'failed', 'undone'] as const;
+export type McpDraftStatus = (typeof MCP_DRAFT_STATUSES)[number];
+
+export const mcpDrafts = pgTable('mcp_drafts', {
+  id:             uuid('id').defaultRandom().primaryKey(),
+  user_id:        uuid('user_id').references(() => users.id, { onDelete: 'cascade' }).notNull(),
+  credential_id:  text('credential_id').notNull(),          // 'token:<id>' | 'oauth:<grant id>'
+  client_name:    text('client_name').notNull(),
+  kind:           text('kind', { enum: MCP_DRAFT_KINDS }).notNull(),
+  status:         text('status', { enum: MCP_DRAFT_STATUSES }).notNull().default('ready'),
+  target_ids:     text('target_ids').array().notNull(),     // text: a few legacy card ids are not RFC 9562
+  preview:        jsonb('preview').$type<DeletionPreview>().notNull(),
+  expected_name:  text('expected_name').notNull(),
+  expected_count: integer('expected_count').notNull(),
+  fingerprint:    text('fingerprint').notNull(),            // state of the target when prepared
+  backup:         jsonb('backup').$type<DeletionBackup>(),  // null when too big, after undo or after 7 days
+  backup_bytes:   integer('backup_bytes'),
+  receipt:        jsonb('receipt').$type<DeletionReceipt>(),
+  error:          text('error'),
+  expires_at:     timestamp('expires_at').notNull(),
+  committed_at:   timestamp('committed_at'),
+  undo_until:     timestamp('undo_until'),
+  undone_at:      timestamp('undone_at'),
+  created_at:     timestamp('created_at').defaultNow().notNull(),
+  updated_at:     timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('mcp_drafts_user_status_idx').on(table.user_id, table.status, table.created_at),
+  index('mcp_drafts_status_expiry_idx').on(table.status, table.expires_at),
+]);
+
+// One row per MCP tool call: shown in Settings → AI assistants ("Recent activity") and used for the
+// per-credential write rate limit (serverless: no in-memory counters). Inputs are redacted before storage.
+export const MCP_ACTIVITY_STATUSES = ['ok', 'error', 'blocked', 'rate_limited'] as const;
+export type McpActivityStatus = (typeof MCP_ACTIVITY_STATUSES)[number];
+
+export const mcpActivity = pgTable('mcp_activity', {
+  id:             uuid('id').defaultRandom().primaryKey(),
+  user_id:        uuid('user_id').references(() => users.id, { onDelete: 'cascade' }).notNull(),
+  credential_id:  text('credential_id').notNull(),
+  client_name:    text('client_name').notNull(),
+  tool:           text('tool').notNull(),
+  is_write:       boolean('is_write').notNull(),
+  status:         text('status', { enum: MCP_ACTIVITY_STATUSES }).notNull(),
+  duration_ms:    integer('duration_ms').notNull(),
+  input_redacted: jsonb('input_redacted').$type<Record<string, unknown>>(),
+  error:          text('error'),
+  created_at:     timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('mcp_activity_credential_idx').on(table.credential_id, table.created_at),
+  index('mcp_activity_user_idx').on(table.user_id, table.created_at),
+]);
+
+// OAuth 2.1 for the MCP endpoint (plan F6): ChatGPT, claude.ai, Claude Code and Gemini CLI connect by
+// pasting the URL. Public clients only (PKCE S256, no secrets). Only hashes of codes and tokens are stored.
+export const oauthClients = pgTable('oauth_clients', {
+  id:              uuid('id').defaultRandom().primaryKey(),
+  client_id:       text('client_id').notNull().unique(),        // 'ncc_…'
+  client_name:     text('client_name').notNull(),
+  redirect_uris:   text('redirect_uris').array().notNull(),
+  scope:           text('scope').notNull(),
+  registered_ip:   text('registered_ip'),                       // sha256 of the IP, for the registration rate limit
+  created_at:      timestamp('created_at').defaultNow().notNull(),
+  disabled_at:     timestamp('disabled_at'),
+}, (table) => [
+  index('oauth_clients_ip_idx').on(table.registered_ip, table.created_at),
+]);
+
+// One "connected app" per (user, client): what the user approved on the consent screen.
+export const oauthGrants = pgTable('oauth_grants', {
+  id:           uuid('id').defaultRandom().primaryKey(),
+  user_id:      uuid('user_id').references(() => users.id, { onDelete: 'cascade' }).notNull(),
+  client_id:    text('client_id').references(() => oauthClients.client_id, { onDelete: 'cascade' }).notNull(),
+  scopes:       text('scopes').array().notNull(),
+  created_at:   timestamp('created_at').defaultNow().notNull(),
+  updated_at:   timestamp('updated_at').defaultNow().notNull(),
+  last_used_at: timestamp('last_used_at'),
+  revoked_at:   timestamp('revoked_at'),
+}, (table) => [
+  index('oauth_grants_user_idx').on(table.user_id, table.client_id),
+]);
+
+export const oauthCodes = pgTable('oauth_codes', {
+  code_hash:      text('code_hash').primaryKey(),
+  grant_id:       uuid('grant_id').references(() => oauthGrants.id, { onDelete: 'cascade' }).notNull(),
+  client_id:      text('client_id').notNull(),
+  redirect_uri:   text('redirect_uri').notNull(),
+  code_challenge: text('code_challenge').notNull(),
+  scopes:         text('scopes').array().notNull(),
+  resource:       text('resource'),
+  expires_at:     timestamp('expires_at').notNull(),
+  consumed_at:    timestamp('consumed_at'),
+  created_at:     timestamp('created_at').defaultNow().notNull(),
+});
+
+export const OAUTH_TOKEN_KINDS = ['access', 'refresh'] as const;
+
+export const oauthTokens = pgTable('oauth_tokens', {
+  id:          uuid('id').defaultRandom().primaryKey(),
+  grant_id:    uuid('grant_id').references(() => oauthGrants.id, { onDelete: 'cascade' }).notNull(),
+  kind:        text('kind', { enum: OAUTH_TOKEN_KINDS }).notNull(),
+  token_hash:  text('token_hash').notNull().unique(),
+  scopes:      text('scopes').array().notNull(),
+  expires_at:  timestamp('expires_at').notNull(),
+  revoked_at:  timestamp('revoked_at'),
+  replaced_by: uuid('replaced_by'),                              // refresh rotation: the refresh token that replaced it
+  created_at:  timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('oauth_tokens_grant_idx').on(table.grant_id, table.kind),
+  index('oauth_tokens_expiry_idx').on(table.expires_at),
 ]);

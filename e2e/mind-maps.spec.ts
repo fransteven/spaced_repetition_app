@@ -62,9 +62,9 @@ test('an AI assistant saves a mind map through MCP with a personal token', async
   test.setTimeout(120_000);
 
   await page.goto('/settings#ai-assistants');
-  await page.getByLabel('New connection').fill('E2E assistant');
+  await page.getByLabel('Personal token').fill('E2E assistant');
   await page.getByRole('button', { name: 'Create connection' }).click();
-  const tokenField = page.locator('code', { hasText: /^nck_/ }).first();
+  const tokenField = page.locator('code', { hasText: /^nck_[A-Za-z0-9_-]{43}$/ }).first();
   await expect(tokenField).toBeVisible();
   const token = (await tokenField.textContent())?.trim() ?? '';
   expect(token).toMatch(/^nck_[A-Za-z0-9_-]{43}$/);
@@ -83,7 +83,7 @@ test('an AI assistant saves a mind map through MCP with a personal token', async
     clientInfo: { name: 'e2e', version: '1' },
   });
   expect(init.status).toBe(200);
-  expect(init.body.result.serverInfo.name).toBe('neurocards-mind-maps');
+  expect(init.body.result.serverInfo.name).toBe('neurocards');
 
   const title = `From MCP ${Date.now()}`;
   const created = await mcp('tools/call', {

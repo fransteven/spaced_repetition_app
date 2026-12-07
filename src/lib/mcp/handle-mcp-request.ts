@@ -1,13 +1,18 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 
-import { resolveApiToken } from '@/lib/services/api-token-service';
+import type { McpActor } from '@/lib/mcp/actor';
+import { activityHooks } from '@/lib/mcp/activity-hooks';
+import { publicOrigin } from '@/lib/mcp/links';
 import { buildNeuroCardsMcpServer } from '@/lib/mcp/neurocards-mcp-server';
+import { wwwAuthenticate } from '@/lib/oauth/metadata';
+import { resolveApiTokenRecord } from '@/lib/services/api-token-service';
+import { isOAuthAccessToken, resolveAccessToken } from '@/lib/services/oauth-service';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID',
-  'Access-Control-Expose-Headers': 'Mcp-Session-Id',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate',
 };
 
 function withCors(response: Response): Response {
@@ -16,14 +21,38 @@ function withCors(response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-function jsonRpcError(status: number, message: string): Response {
+function jsonRpcError(status: number, message: string, extraHeaders: Record<string, string> = {}): Response {
   return withCors(
-    Response.json({ jsonrpc: '2.0', error: { code: -32001, message }, id: null }, { status }),
+    Response.json({ jsonrpc: '2.0', error: { code: -32001, message }, id: null }, { status, headers: extraHeaders }),
   );
 }
 
 export function mcpPreflight(): Response {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+  return new Response(null, { status: 204, headers: { ...CORS_HEADERS, 'Access-Control-Max-Age': '86400' } });
+}
+
+/** Resolves the bearer credential (OAuth access token or personal nck_ token) to the caller. */
+export async function resolveMcpActor(token: string): Promise<McpActor | null> {
+  if (isOAuthAccessToken(token)) {
+    const caller = await resolveAccessToken(token);
+    if (!caller) return null;
+    return {
+      userId: caller.userId,
+      credentialId: `oauth:${caller.grantId}`,
+      clientName: caller.clientName,
+      scopes: caller.scopes,
+      authMethod: 'oauth',
+    };
+  }
+  const record = await resolveApiTokenRecord(token);
+  if (!record) return null;
+  return {
+    userId: record.userId,
+    credentialId: `token:${record.tokenId}`,
+    clientName: record.name,
+    scopes: record.scopes,
+    authMethod: 'api_token',
+  };
 }
 
 /**
@@ -31,16 +60,21 @@ export function mcpPreflight(): Response {
  * responses: no session to keep between serverless invocations.
  */
 export async function handleMcpRequest(request: Request, token: string | null): Promise<Response> {
-  const userId = token ? await resolveApiToken(token).catch((error: unknown) => {
-    console.error('[mcp auth]', error);
-    return null;
-  }) : null;
-  if (!userId) {
-    return jsonRpcError(401, 'Invalid or missing NeuroCards access token. Create one in NeuroCards → Settings → AI assistants.');
+  const actor = token
+    ? await resolveMcpActor(token).catch((error: unknown) => {
+        console.error('[mcp auth]', error);
+        return null;
+      })
+    : null;
+  const origin = publicOrigin(request);
+  if (!actor) {
+    const message = token ? 'The NeuroCards access token is invalid or expired' : 'Sign in to NeuroCards to use this connector';
+    return jsonRpcError(401, `${message}. Reconnect the app, or create a token in NeuroCards → Settings → AI assistants.`, {
+      'WWW-Authenticate': wwwAuthenticate(origin, message),
+    });
   }
 
-  const origin = process.env.AUTH_URL ?? process.env.NEXTAUTH_URL ?? new URL(request.url).origin;
-  const server = buildNeuroCardsMcpServer(userId, origin.replace(/\/+$/, ''));
+  const server = buildNeuroCardsMcpServer(actor, origin, activityHooks());
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

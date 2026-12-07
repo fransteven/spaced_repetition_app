@@ -9,6 +9,7 @@ import { EmptyState } from '@/components/primitives/empty-state';
 import { MindMapsTabs } from '@/components/mind-maps/mind-maps-tabs';
 import { CanvasCard } from '@/components/canvases/canvas-card';
 import { CanvasUploadButton } from '@/components/canvases/canvas-upload-button';
+import { CanvasPasteButton } from '@/components/canvases/canvas-paste-button';
 import { CopyCanvasPromptButton } from '@/components/canvases/copy-canvas-prompt-button';
 import { MAX_CANVASES_PER_USER } from '@/lib/canvases/limits';
 import { listCanvases } from '@/lib/services/canvas-service';
@@ -23,7 +24,9 @@ export default async function CanvasesPage(): Promise<React.JSX.Element> {
   if (!session?.user?.id) redirect('/login');
 
   const items = await listCanvases(session.user.id);
-  const upload = <CanvasUploadButton disabled={items.length >= MAX_CANVASES_PER_USER} />;
+  const full = items.length >= MAX_CANVASES_PER_USER;
+  const upload = <CanvasUploadButton disabled={full} />;
+  const paste = <CanvasPasteButton disabled={full} />;
 
   return (
     <>
@@ -41,10 +44,11 @@ export default async function CanvasesPage(): Promise<React.JSX.Element> {
           <EmptyState
             icon={<AppWindow />}
             title="Save your first canvas"
-            body="Ask an AI assistant to explain an idea as an interactive HTML page, then upload the file here. Copy the prompt so it works in NeuroCards."
+            body="Ask an AI assistant to explain an idea as an interactive HTML page, then upload the file or paste its code here. Copy the prompt so it works in NeuroCards."
             action={
               <div className="flex flex-col items-center gap-3 sm:flex-row">
                 {upload}
+                {paste}
                 <CopyCanvasPromptButton />
               </div>
             }
@@ -56,6 +60,7 @@ export default async function CanvasesPage(): Promise<React.JSX.Element> {
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   <CopyCanvasPromptButton />
+                  {paste}
                   {upload}
                 </div>
               }
