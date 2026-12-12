@@ -74,6 +74,19 @@ export async function handleMcpRequest(request: Request, token: string | null): 
     });
   }
 
+  // Stateless server: there is no standalone SSE stream to offer. The SDK would answer GET with
+  // a 200 text/event-stream that ends as soon as this request's server closes, so clients
+  // (Antigravity, the Go SDK) reconnect until "exceeded 5 retries without progress". The spec's
+  // answer for "no GET stream here" is 405, which clients treat as final.
+  if (request.method === 'GET') {
+    return withCors(
+      Response.json(
+        { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: this server has no standalone SSE stream' }, id: null },
+        { status: 405, headers: { Allow: 'POST, DELETE, OPTIONS' } },
+      ),
+    );
+  }
+
   const server = buildNeuroCardsMcpServer(actor, origin, activityHooks());
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

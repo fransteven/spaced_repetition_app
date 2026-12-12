@@ -141,6 +141,23 @@ describe('MCP endpoint', () => {
     delete process.env.NEXTAUTH_URL;
   });
 
+  it('answers the standalone SSE GET with 405 so clients stop reconnecting', async () => {
+    const get = (token: string | null) =>
+      handleMcpRequest(
+        new Request('https://app.test/api/mcp', {
+          method: 'GET',
+          headers: { accept: 'text/event-stream', 'mcp-protocol-version': '2025-06-18' },
+        }),
+        token,
+      );
+    const response = await get(VALID_TOKEN);
+    expect(response.status).toBe(405);
+    expect(response.headers.get('allow')).toBe('POST, DELETE, OPTIONS');
+    expect(response.headers.get('content-type')).not.toContain('text/event-stream');
+    // Without a credential the OAuth challenge still comes first.
+    expect((await get(null)).status).toBe(401);
+  });
+
   it('rejects a missing or unknown token with an OAuth challenge', async () => {
     expect((await call('tools/list', {}, null)).status).toBe(401);
     expect((await call('tools/list', {}, `nck_${'b'.repeat(43)}`)).status).toBe(401);
